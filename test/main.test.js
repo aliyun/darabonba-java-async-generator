@@ -82,6 +82,26 @@ describe('new Generator', function () {
     });
   });
 
+  it('passes filtered product metadata through the generated builder', function () {
+    const outputDir = path.join(__dirname, 'output/function-product-version');
+    const fixture = path.join(__dirname, 'fixtures/function');
+    const options = JSON.parse(fs.readFileSync(path.join(fixture, 'Darafile'), 'utf8'));
+    check(path.join(fixture, 'main.dara'), outputDir, path.join(fixture, 'DefaultAsyncClient.java'),
+      'src/main/java/com/aliyun/oss20190517/DefaultAsyncClient.java', {
+        pkgDir: fixture,
+        baseClient: 'com.aliyun.oss20190517.AsyncClient',
+        package: 'com.aliyun.oss20190517',
+        ...options
+      });
+    const builder = fs.readFileSync(path.join(outputDir,
+      'src/main/java/com/aliyun/oss20190517/DefaultAsyncClientBuilder.java'), 'utf8');
+    assert(builder.includes('protected String sdkProductVersion()'));
+    assert(builder.includes('return SDK_PRODUCT_VERSION;'));
+    const metadata = fs.readFileSync(path.join(outputDir,
+      'src/main/sdk-metadata/com/aliyun/oss20190517/sdk-ua/project.properties'), 'utf8');
+    assert.strictEqual(metadata, 'sdk.project.version=${project.version}\n');
+  });
+
   it('model should ok', function () {
     const outputDir = path.join(__dirname, 'output/model');
     const mainFilePath = path.join(__dirname, 'fixtures/model/main.dara');

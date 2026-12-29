@@ -1,0 +1,24 @@
+import BaseClientBuilder;
+import TeaAsyncHandler;
+import TeaRequest;
+import ClientConfiguration;
+extends BaseClientBuilder;
+type @product = string
+type @version = string
+type @endpointRule = string
+type @endpointMap = map[string]string
+type @REQUEST = TeaRequest
+type @handler = TeaAsyncHandler
+
+init(configuration: ClientConfiguration){
+  @handler = new TeaAsyncHandler(configuration);
+  @product = 'test';
+  @version = '';
+  @endpointRule = '';
+  @endpointMap = {
+  };
+}
+
+model Test = {
+  field?: string,
+}

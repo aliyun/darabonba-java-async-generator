@@ -1,5 +1,8 @@
 # ChangeLog
 
+## 2.0.5 - 2026-12-28
+> Include the SDK package version and endpoint source in the User-Agent of generated clients. Clients using older OpenAPI Core versions retain their existing User-Agent behavior.
+
 ## 2.0.4 - 2026-07-18
 > Rename nested Request/Response submodels to avoid shadowing gateway models.
 

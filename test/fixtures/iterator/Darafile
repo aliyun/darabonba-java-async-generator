@@ -4,6 +4,8 @@
 	"version": "0.0.1",
 	"main": "./main.dara",
 	"signVersion": "v3",
+	"productId": "test",
+	"apiVersions": "",
 	"maintainers": [
 		{
 			"name": "Alibaba Cloud SDK",

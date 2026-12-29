@@ -4,6 +4,7 @@
 const path = require('path');
 const fs = require('fs');
 const assert = require('assert');
+const { execFileSync } = require('child_process');
 
 const DSL = require('@darabonba/parser');
 
@@ -80,26 +81,6 @@ describe('new Generator', function () {
       package: 'com.aliyun.oss20190517',
       ...pkg
     });
-  });
-
-  it('passes filtered product metadata through the generated builder', function () {
-    const outputDir = path.join(__dirname, 'output/function-product-version');
-    const fixture = path.join(__dirname, 'fixtures/function');
-    const options = JSON.parse(fs.readFileSync(path.join(fixture, 'Darafile'), 'utf8'));
-    check(path.join(fixture, 'main.dara'), outputDir, path.join(fixture, 'DefaultAsyncClient.java'),
-      'src/main/java/com/aliyun/oss20190517/DefaultAsyncClient.java', {
-        pkgDir: fixture,
-        baseClient: 'com.aliyun.oss20190517.AsyncClient',
-        package: 'com.aliyun.oss20190517',
-        ...options
-      });
-    const builder = fs.readFileSync(path.join(outputDir,
-      'src/main/java/com/aliyun/oss20190517/DefaultAsyncClientBuilder.java'), 'utf8');
-    assert(builder.includes('protected String sdkProductVersion()'));
-    assert(builder.includes('return SDK_PRODUCT_VERSION;'));
-    const metadata = fs.readFileSync(path.join(outputDir,
-      'src/main/sdk-metadata/com/aliyun/oss20190517/sdk-ua/project.properties'), 'utf8');
-    assert.strictEqual(metadata, 'sdk.project.version=${project.version}\n');
   });
 
   it('model should ok', function () {
@@ -208,6 +189,138 @@ describe('new Generator', function () {
       baseClient: 'com.aliyun.test.AsyncClient',
       package: 'com.aliyun.test',
       ...pkg
+    });
+  });
+
+  it('should use the final package version without linking new core fields', async function () {
+    const outputDir = path.join(__dirname, 'output/product-version');
+    const mainFilePath = path.join(__dirname, 'fixtures/iterator/main.dara');
+    const fixtureDir = path.join(__dirname, 'fixtures/iterator');
+    const pkg = JSON.parse(fs.readFileSync(path.join(fixtureDir, 'Darafile'), 'utf8'));
+    pkg.releases.java = 'com.aliyun:alibabacloud-test:1.2.3';
+    pkg.java.packageInfo.groupId = 'com.aliyun';
+    pkg.java.packageInfo.artifactId = 'alibabacloud-test';
+    pkg.java.packageInfo.version = '9.9.9';
+    check(mainFilePath, outputDir, path.join(fixtureDir, 'DefaultAsyncClient.java'), 'src/main/java/com/aliyun/DefaultAsyncClient.java', {
+      pkgDir: fixtureDir,
+      ...pkg
+    });
+    const builderPath = path.join(outputDir, 'src/main/java/com/aliyun/DefaultAsyncClientBuilder.java');
+    await new Promise(resolve => setImmediate(resolve));
+    const builder = fs.readFileSync(builderPath, 'utf8');
+    assert.strictEqual(builder, fs.readFileSync(path.join(fixtureDir, 'DefaultAsyncClientBuilder.java'), 'utf8'));
+    assert.ok(!builder.includes('darabonba.core.internal.AttributeKey'));
+    assert.ok(!builder.includes('alibabacloud-async-pv/'));
+    assert.ok(!builder.includes('Class.forName'));
+    assert.ok(!builder.includes('JarURLConnection'));
+    assert.ok(builder.includes('return new DefaultAsyncClient(super.applyClientConfiguration());'));
+    assert.ok(fs.readFileSync(path.join(outputDir, 'pom.xml'), 'utf8').includes('<version>9.9.9</version>'));
+    assert.strictEqual(fs.readFileSync(path.join(outputDir, 'pom.xml'), 'utf8'),
+      fs.readFileSync(path.join(fixtureDir, 'product-version.pom.xml'), 'utf8'));
+    const metadata = path.join(outputDir, 'src/main/resources/com/aliyun/sdk-ua/DefaultAsyncClientBuilder.properties');
+    assert.strictEqual(fs.readFileSync(metadata, 'utf8'),
+      fs.readFileSync(path.join(fixtureDir, 'src/main/resources/com/aliyun/sdk-ua/DefaultAsyncClientBuilder.properties'), 'utf8'));
+    assert.strictEqual(fs.readFileSync(metadata, 'utf8'), 'sdk.project.version=${project.version}\n');
+  });
+
+  it('should package the resolved Maven version and preserve unfiltered customer resources', async function () {
+    this.timeout(180000);
+    const outputDir = path.join(__dirname, 'output/product-version-revision');
+    const fixtureDir = path.join(__dirname, 'fixtures/iterator');
+    const pkg = JSON.parse(fs.readFileSync(path.join(fixtureDir, 'Darafile'), 'utf8'));
+    Object.assign(pkg.java.packageInfo, { groupId: 'com.aliyun', artifactId: 'alibabacloud-test', version: '${revision}' });
+    check(path.join(fixtureDir, 'main.dara'), outputDir, path.join(fixtureDir, 'DefaultAsyncClient.java'),
+      'src/main/java/com/aliyun/DefaultAsyncClient.java', { pkgDir: fixtureDir, ...pkg });
+    await new Promise(resolve => setImmediate(resolve));
+    fs.mkdirSync(path.join(outputDir, 'src/main/resources'), { recursive: true });
+    fs.writeFileSync(path.join(outputDir, 'src/main/resources/customer.properties'), 'literal=${project.version}');
+    const sibling = 'com/aliyun/sdk-ua/OtherBuilder.properties';
+    fs.writeFileSync(path.join(outputDir, 'src/main/resources', sibling), 'literal=${project.version}');
+    const classes = path.join(outputDir, 'target/classes');
+    for (const revision of ['3.2.1', '3.2.2-SNAPSHOT']) {
+      execFileSync('mvn', ['-q', '-Drevision=' + revision, 'process-resources'], { cwd: outputDir, stdio: 'inherit' });
+      assert.strictEqual(fs.readFileSync(path.join(classes, 'com/aliyun/sdk-ua/DefaultAsyncClientBuilder.properties'), 'utf8').trim(),
+        'sdk.project.version=' + revision);
+      for (const file of ['customer.properties', sibling]) {
+        assert.strictEqual(fs.readFileSync(path.join(classes, file), 'utf8'), 'literal=${project.version}');
+      }
+    }
+  });
+
+  ['Package', 'ClientConfiguration'].forEach(className => {
+    it('should keep UA metadata independent of the product class named ' + className, function () {
+      const outputDir = path.join(__dirname, 'output/version-' + className);
+      const pkgDir = path.join(__dirname, 'fixtures/iterator');
+      const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, 'Darafile'), 'utf8'));
+      const main = path.join(pkgDir, 'client-option.dara');
+      const java = { ...pkg.java, className, package: 'com.aliyun.sdk.service.sample' };
+      delete java.implements;
+      const generator = new Generator({ outputDir, pkgDir, ...pkg, java });
+      generator.visit(DSL.parse(fs.readFileSync(main, 'utf8'), main));
+      const base = 'com/aliyun/sdk/service/sample/';
+      const src = fs.readFileSync(path.join(outputDir, 'src/main/java', base, className + 'Builder.java'), 'utf8');
+      assert.strictEqual(src, fs.readFileSync(path.join(pkgDir, className + 'Builder.java'), 'utf8'));
+      assert.ok(!src.includes('import darabonba.core.client.ClientConfiguration;'));
+      assert.ok(!src.includes('getPackage('));
+      assert.ok(fs.existsSync(path.join(outputDir, 'src/main/resources', base, 'sdk-ua', className + 'Builder.properties')));
+    });
+  });
+
+  it('should compile ClientOption and default product class names without core type capture', async function () {
+    this.timeout(240000);
+    const mainFilePath = path.join(__dirname, 'fixtures/iterator/client-option.dara');
+    const fixtureDir = path.join(__dirname, 'fixtures/iterator');
+    const pkg = JSON.parse(fs.readFileSync(path.join(fixtureDir, 'Darafile'), 'utf8'));
+    const dsl = fs.readFileSync(mainFilePath, 'utf8');
+    const generate = (className, artifactId) => {
+      const outputDir = path.join(__dirname, `output/${artifactId}`);
+      const java = {
+        ...pkg.java,
+        className,
+        packageInfo: {
+          ...pkg.java.packageInfo,
+          groupId: 'com.aliyun',
+          artifactId,
+          version: '1.0.0'
+        }
+      };
+      if (className === 'ClientOption') {
+        delete java.implements;
+      }
+      const generator = new Generator({ outputDir, pkgDir: fixtureDir, ...pkg, java });
+      generator.visit(DSL.parse(dsl, mainFilePath));
+      return outputDir;
+    };
+
+    const defaultOutputDir = generate('DefaultAsyncClient', 'default-client-name-regression');
+    const collisionOutputDir = generate('ClientOption', 'client-option-name-regression');
+    await new Promise(resolve => setImmediate(resolve));
+    const defaultBuilder = fs.readFileSync(path.join(defaultOutputDir,
+      'src/main/java/com/aliyun/DefaultAsyncClientBuilder.java'), 'utf8');
+    assert.ok(defaultBuilder.includes('extends BaseClientBuilder<DefaultAsyncClientBuilder, AsyncClient>'));
+    assert.strictEqual(defaultBuilder, fs.readFileSync(path.join(fixtureDir, 'DefaultAsyncClientBuilder.java'), 'utf8'));
+    assert.ok(defaultBuilder.includes('protected final AsyncClient buildClient()'));
+    assert.ok(defaultBuilder.includes('return new DefaultAsyncClient(super.applyClientConfiguration());'));
+
+    const builder = fs.readFileSync(path.join(collisionOutputDir,
+      'src/main/java/com/aliyun/ClientOptionBuilder.java'), 'utf8');
+    assert.ok(!builder.includes('import darabonba.core.client.ClientOption;'));
+    assert.strictEqual(builder, fs.readFileSync(path.join(fixtureDir, 'ClientOptionBuilder.java'), 'utf8'));
+    assert.ok(builder.includes('extends BaseClientBuilder<ClientOptionBuilder, ClientOption>'));
+    assert.ok(builder.includes('protected final ClientOption buildClient()'));
+    assert.ok(builder.includes('return new ClientOption(super.applyClientConfiguration());'));
+    assert.ok(!builder.includes('option(ClientOption.'));
+
+    [defaultOutputDir, collisionOutputDir].forEach((outputDir, index) => {
+      execFileSync('mvn', ['-q', '-DskipTests', '-Dgpg.skip', 'package'], {
+        cwd: outputDir,
+        stdio: 'inherit'
+      });
+      const className = index === 0 ? 'DefaultAsyncClient' : 'ClientOption';
+      const resource = path.join(outputDir, 'target/classes/com/aliyun/sdk-ua', className + 'Builder.properties');
+      assert.strictEqual(fs.readFileSync(resource, 'utf8').trim(), 'sdk.project.version=1.0.0');
+      const artifactId = path.basename(outputDir);
+      assert.ok(fs.existsSync(path.join(outputDir, `target/${artifactId}-1.0.0.jar`)));
     });
   });
 
